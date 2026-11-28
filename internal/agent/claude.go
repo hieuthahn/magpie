@@ -1294,7 +1294,7 @@ func claudeIn(at place) *Agent {
 		// changed /model (love1sbug on X). A description that would say the
 		// provider the label already says is left "via magpie".
 		labels := listLabels("claude")
-		rows := []any{}
+		rows := []pickerRow{}
 		// named is the label and description of o's row
 		named := func(o Option) (label, note string) {
 			label, note = cmp.Or(labels[o.Ref], o.Label, o.Value), o.Note
@@ -1323,14 +1323,14 @@ func claudeIn(at place) *Agent {
 			if i := slices.IndexFunc(via, func(o Option) bool { return sameAs(v, o) }); i >= 0 {
 				label, note = named(via[i])
 			}
-			rows = append(rows, map[string]any{"model": t, "label": label, "description": strings.ToUpper(t[:1]) + t[1:] + " · " + note})
+			rows = append(rows, pickerRow{Model: t, Label: label, Description: strings.ToUpper(t[:1]) + t[1:] + " · " + note})
 		}
 		for _, o := range via {
 			if slices.ContainsFunc(onTier, func(v string) bool { return sameAs(v, o) }) {
 				continue
 			}
 			label, note := named(o)
-			rows = append(rows, map[string]any{"model": spell(mark1M(o.Value)), "label": label, "description": note})
+			rows = append(rows, pickerRow{Model: spell(mark1M(o.Value)), Label: label, Description: note})
 		}
 		if len(rows) == 0 {
 			return dropPicker()
