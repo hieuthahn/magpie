@@ -85,32 +85,9 @@ func (e loginUsageEntry) asOf(now time.Time) loginUsageEntry {
 // loginRead is an account's allowance being read: whoever asks for it
 // meanwhile waits for it rather than asking the vendor again.
 type loginRead struct {
-	done chan struct{} // closed once e is in
-	e    loginUsageEntry
-}
-
-// LoginReadsDone waits, at most till ctx ends, for every account's usage
-// being read now to be read: a read outlives the request that began it,
-// and a test changes what it reads (CodexBase) only once none is.
-func LoginReadsDone(ctx context.Context) {
-	for {
-		c := &loginUsageCache
-		c.Lock()
-		var r *loginRead
-		for _, p := range c.pending {
-			r = p
-			break
-		}
-		c.Unlock()
-		if r == nil {
-			return
-		}
-		select {
-		case <-r.done:
-		case <-ctx.Done():
-			return
-		}
-	}
+	done          chan struct{} // closed once e is in
+	e             loginUsageEntry
+	claudeRefresh bool
 }
 
 // loginUsageFor, when set, stands in for LoginUsage's readings (tests),
@@ -340,9 +317,10 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		}
 	}
 	held := holding(ctx)
+	refresh := l.Agent == "claude" && !held && claudeRoutingRefresh(ctx, l.User)
 	c.Lock()
 	e, ok := c.m[key]
-	if ok && (held || time.Since(e.at) < time.Minute) {
+	if ok && !refresh && (held || time.Since(e.at) < time.Minute) {
 		c.Unlock()
 		if held {
 			if e.readAt.IsZero() {
@@ -366,11 +344,11 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		c.Unlock()
 		return entry(keepLast(cutShort(l, errNotAsked), l.User))
 	}
-	if r == nil {
+	if r == nil || refresh && !r.claudeRefresh {
 		if stale {
 			takeStaleRead(key)
 		}
-		r = &loginRead{done: make(chan struct{})}
+		r = &loginRead{done: make(chan struct{}), claudeRefresh: refresh || l.Agent == "claude" && savedRefresh(ctx, l.User)}
 		if c.pending == nil {
 			c.pending = map[string]*loginRead{}
 		}

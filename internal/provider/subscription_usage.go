@@ -978,9 +978,9 @@ func AskUsage() {
 // Code was used since, or when Claude Code was refused for its limit
 // since. A saved account is read only when its card is refreshed
 // (savedRefresh) or every allowance was refreshed by hand since it was
-// read (AskEveryClaudeUsage), or when the switch off a spent account
-// has no reading of it (spareRead), or when the keep-alive runs Claude
-// Code on it (keepingAlive), by Claude Code run in the account's own
+// read (AskEveryClaudeUsage), when the routing cap needs a fresh read,
+// when the switch off a spent account has no reading of it (spareRead),
+// or when the keep-alive runs Claude Code on it (keepingAlive), in its own
 // config directory
 // (readSavedClaudeUsage), Claude Code's own sign-in left as it is (#1630).
 // Any other time it is what was kept.
@@ -1020,7 +1020,8 @@ func claudeWindows(ctx context.Context, user string, active bool) ([]QuotaWindow
 	// every allowance refreshed by hand since this saved account's last
 	// read (AskEveryClaudeUsage), as its own card's refresh would
 	every := !active && claudeEveryAsked.Load() > e.asked && now.Sub(time.Unix(0, claudeEveryAt.Load())) < claudeEveryFor
-	read := ((active || savedRefresh(ctx, user) || every) && due || spare || alive != nil) && (now.Sub(e.tried) >= claudeAskFloor || alive != nil) && !holding(ctx)
+	refresh := claudeRoutingRefresh(ctx, user)
+	read := ((active || savedRefresh(ctx, user) || every) && due || refresh || spare || alive != nil) && (now.Sub(e.tried) >= claudeAskFloor || alive != nil) && !holding(ctx)
 	c.Lock()
 	// one reading an ask or a wait, its first caller's; the others keep
 	// to it
@@ -1130,17 +1131,6 @@ var (
 	errClaudeNotAsked = errors.New("not read yet: magpie reads Claude's usage by running Claude Code's /usage")
 	errClaudeSaved    = errors.New("not read yet: refresh this account's card to have Claude Code's /usage read it")
 )
-
-// savedRefresh says ctx is the refresh of the card of the saved Claude
-// account user, one ask that runs Claude Code for a saved account; the
-// other is the user's refresh of every allowance (AskEveryClaudeUsage). The
-// Usage page opened, its timer, `magpie quota` and routing keep to what
-// was read: a run in every saved account's directory for each of them
-// would start Claude Code once per account.
-func savedRefresh(ctx context.Context, user string) bool {
-	r, ok := refreshing(ctx)
-	return ok && wasAsked(ctx) && r.wants("claude", user)
-}
 
 type spareReadKey struct{}
 

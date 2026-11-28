@@ -325,9 +325,10 @@ func SetAffinity(id, affinity string) error {
 
 var usedCache struct {
 	sync.Mutex
-	m       map[string]map[string]Allowance // agent → user → allowance
-	at      map[string]time.Time
-	loading map[string]chan struct{} // closed when the fetch in flight is done
+	m             map[string]map[string]Allowance // agent → user → allowance
+	at            map[string]time.Time
+	loading       map[string]chan struct{} // closed when the fetch in flight is done
+	claudeRefresh map[string]bool
 	// renewed: the generation when an account's windows were started
 	// again. Read/reset order cannot use the clock: two events can have
 	// the same timestamp, even with its monotonic part.
@@ -1000,9 +1001,16 @@ func readAllowances(agent string) map[string]Allowance {
 		done = make(chan struct{})
 		c.loading[agent] = done
 		began := c.generation
+		var claudeRefresh map[string]bool
+		if agent == "claude" {
+			claudeRefresh, c.claudeRefresh = c.claudeRefresh, nil
+		}
 		goRead(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
+			if len(claudeRefresh) > 0 {
+				ctx = context.WithValue(ctx, claudeRoutingRefreshKey{}, claudeRefresh)
+			}
 			share := renewalShare(agent) // read before the lock: it reads providers.json
 			all := map[string]Allowance{}
 			readings, readAt, states := loginUsageAt(ctx, agent)
@@ -1133,8 +1141,9 @@ func UsageRead(agent, user string) (at time.Time, failed, ok bool) {
 // asked, and waits, till ctx ends, for a reading begun after it asked. It
 // says whether one came back (UsageRead then tells how it went).
 func ReadUsageNow(ctx context.Context, agent string, users ...string) bool {
+	refreshClaude := agent == "claude" && !readsAsked()
 	for _, u := range users {
-		StaleAllowance(agent, u)
+		staleAllowance(agent, u, refreshClaude)
 	}
 	c := &usedCache
 	for range 3 {
@@ -1294,33 +1303,6 @@ func forgetAllowance(agent, user string) {
 		}
 	}
 	c.m[agent] = kept
-}
-
-// StaleAllowance makes the next Allowances ask the vendor again for user's
-// allowance rather than trust what it last said, or what a reading out
-// now, asked before, comes back with: the account just answered that it
-// has run out.
-func StaleAllowance(agent, user string) {
-	key := agent + "/" + strings.ToLower(user)
-	if readsAsked() {
-		markStaleRead(agent, user) // read though allowances are read only when asked (#1518)
-	}
-	loginUsageCache.Lock()
-	delete(loginUsageCache.m, key)
-	delete(loginUsageCache.pending, key) // nor a reading asked for before
-	loginUsageCache.Unlock()
-	usedCache.Lock()
-	if usedCache.at != nil {
-		usedCache.at[agent] = time.Time{}
-	}
-	// a reading out now was asked before: read again once it is back
-	if usedCache.loading[agent] != nil {
-		if usedCache.stale == nil {
-			usedCache.stale = map[string]bool{}
-		}
-		usedCache.stale[agent] = true
-	}
-	usedCache.Unlock()
 }
 
 // restartedBy marks every window as started again by a reset spent

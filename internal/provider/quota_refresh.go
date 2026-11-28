@@ -252,3 +252,80 @@ func mergeCards(kept, got []SubscriptionQuota) []SubscriptionQuota {
 	}
 	return out
 }
+
+// savedRefresh reports whether the user requested this saved Claude account's quota card.
+func savedRefresh(ctx context.Context, user string) bool {
+	r, ok := refreshing(ctx)
+	return ok && wasAsked(ctx) && r.wants("claude", user)
+}
+
+type claudeRoutingRefreshKey struct{}
+
+func claudeRoutingRefresh(ctx context.Context, user string) bool {
+	users, _ := ctx.Value(claudeRoutingRefreshKey{}).(map[string]bool)
+	return users[strings.ToLower(user)]
+}
+
+// StaleAllowance makes the next Allowances ask the vendor again for user's
+// allowance rather than trust what it last said, or what a reading out
+// now, asked before, comes back with: the account just answered that it
+// has run out.
+func StaleAllowance(agent, user string) {
+	staleAllowance(agent, user, false)
+}
+
+func staleAllowance(agent, user string, refreshClaude bool) {
+	userKey := strings.ToLower(user)
+	if readsAsked() {
+		markStaleRead(agent, user) // read though allowances are read only when asked (#1518)
+	}
+	if !refreshClaude {
+		key := agent + "/" + userKey
+		loginUsageCache.Lock()
+		delete(loginUsageCache.m, key)
+		delete(loginUsageCache.pending, key) // nor a reading asked for before
+		loginUsageCache.Unlock()
+	}
+	usedCache.Lock()
+	if refreshClaude {
+		if usedCache.claudeRefresh == nil {
+			usedCache.claudeRefresh = map[string]bool{}
+		}
+		usedCache.claudeRefresh[userKey] = true
+	}
+	if usedCache.at != nil {
+		usedCache.at[agent] = time.Time{}
+	}
+	// a reading out now was asked before: read again once it is back
+	if usedCache.loading[agent] != nil {
+		if usedCache.stale == nil {
+			usedCache.stale = map[string]bool{}
+		}
+		usedCache.stale[agent] = true
+	}
+	usedCache.Unlock()
+}
+
+// LoginReadsDone waits, at most till ctx ends, for every account's usage
+// being read now to be read: a read outlives the request that began it,
+// and a test changes what it reads (CodexBase) only once none is.
+func LoginReadsDone(ctx context.Context) {
+	for {
+		c := &loginUsageCache
+		c.Lock()
+		var r *loginRead
+		for _, p := range c.pending {
+			r = p
+			break
+		}
+		c.Unlock()
+		if r == nil {
+			return
+		}
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
